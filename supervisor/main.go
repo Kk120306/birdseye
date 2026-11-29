@@ -1,8 +1,4 @@
-// M2: you write the supervisor here. The kernel runs it as /init, PID 1.
-//
-// 2a. Print a message, then never exit. If PID 1 exits, the kernel panics.
 // 2b. Mount /proc, /sys, and /dev, then read /proc/meminfo to prove it worked.
-//
 // Build and pack it into images/out/initrd-birdseye with images/build-initrd.sh.
 
 package main
@@ -11,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+
+	"golang.org/x/sys/unix"
 )
 
 func main() {
@@ -18,7 +16,25 @@ func main() {
 	c := make(chan os.Signal, 1)
 	signal.Notify(c, os.Interrupt)
 
-	// waits for signal forever, PID1 never exits
+	if err := unix.Mount("proc", "/proc", "proc", 0, ""); err != nil {
+		fmt.Println("mount /proc failed:", err)
+	}
+	if err := unix.Mount("sysfs", "/sys", "sysfs", 0, ""); err != nil {
+		fmt.Println("mount /sys failed:", err)
+	}
+	if err := unix.Mount("devtmpfs", "/dev", "devtmpfs", 0, ""); err != nil {
+		fmt.Println("mount /dev failed:", err)
+	}
+
+	// Prove /proc is mounted: the kernel generates this text live on every read.
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		fmt.Println("read /proc/meminfo failed:", err)
+	} else {
+		os.Stdout.Write(data)
+	}
+
+	// Wait for signals forever. PID 1 must never return.
 	for {
 		s := <-c
 		fmt.Println("Got signal:", s)

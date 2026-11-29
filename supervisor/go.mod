@@ -1,3 +1,5 @@
 module birdseye/supervisor
 
-go 1.25.5
+go 1.26.0
+
+require golang.org/x/sys v0.50.0
