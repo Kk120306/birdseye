@@ -28,7 +28,7 @@ A `birdseye` CLI ships alongside the app for scripting and debugging.
 
 - Apple Silicon Mac, macOS 14 or newer
 - Xcode (Swift), Go, Bun
-- `brew install e2fsprogs`
+- `brew install e2fsprogs zstd`
 
 ## Docs
 

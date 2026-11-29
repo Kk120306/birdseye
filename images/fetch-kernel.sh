@@ -1,38 +1,41 @@
 #!/usr/bin/env bash
-# Downloads a pinned Ubuntu 24.04 arm64 kernel and initrd into images/out/.
+# Downloads a pinned Kata Containers arm64 guest kernel into images/out/vmlinuz.
 #
-# Pinned, not "latest": the release and checksums below only change when we choose to upgrade.
-# The checksums come from that release's SHA256SUMS file.
+# Why Kata's kernel and not a distro kernel: distro kernels ship vsock and VirtioFS as loadable
+# modules, and our initrd has no way to load them. Kata builds its kernel for microVMs, with
+# everything BirdsEye needs built in and module loading turned off.
+#
+# Pinned, not "latest": the version and checksum below only change when we choose to upgrade.
+# Kata only publishes the kernel inside its full release bundle, so download the bundle,
+# keep the kernel, and delete the rest.
 set -euo pipefail
 
-RELEASE="release-20261017"
-BASE="https://cloud-images.ubuntu.com/releases/noble/${RELEASE}/unpacked"
-KERNEL_NAME="ubuntu-24.04-server-cloudimg-arm64-vmlinuz-generic"
-INITRD_NAME="ubuntu-24.04-server-cloudimg-arm64-initrd-generic"
-KERNEL_SHA256="353bab8eeaad9caf931dd85fd7a7bf8800d2669d759c0369ffaba7abc03a7aff"
-INITRD_SHA256="86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd"
+KATA_VERSION="4.3.1"
+KERNEL_VERSION="6.18.56-208"
+BUNDLE_NAME="kata-static-${KATA_VERSION}-arm64.tar.zst"
+BUNDLE_URL="https://github.com/kata-containers/kata-containers/releases/download/${KATA_VERSION}/${BUNDLE_NAME}"
+# The digest GitHub lists for this release asset.
+BUNDLE_SHA256="2c5bf7cde334ad5307d482f45cceda496f91c9b6b96f5278c47f4f4eac1bbae6"
+KERNEL_IN_BUNDLE="./opt/kata/share/kata-containers/vmlinux-${KERNEL_VERSION}"
+
+# macOS's bsdtar is built without zstd support, so the bundle is decompressed with zstd.
+command -v zstd > /dev/null || { echo "zstd is required: brew install zstd" >&2; exit 1; }
 
 OUT="$(cd "$(dirname "$0")" && pwd)/out"
 mkdir -p "$OUT"
+# Work in a temporary folder inside out/, so the final mv is atomic and an interrupted
+# download never leaves a half-written vmlinuz behind.
+WORK="$(mktemp -d "$OUT/.fetch-kernel.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
 
-fetch() {
-  local name="$1" sha="$2" dest="$3"
-  echo "Downloading ${name}"
-  curl --fail --location --progress-bar "${BASE}/${name}" -o "${dest}"
-  echo "${sha}  ${dest}" | shasum -a 256 --check --quiet
-}
+echo "Downloading ${BUNDLE_NAME} (about 650 MB, only the 19 MB kernel is kept)"
+curl --fail --location --progress-bar "$BUNDLE_URL" -o "$WORK/bundle.tar.zst"
+echo "${BUNDLE_SHA256}  $WORK/bundle.tar.zst" | shasum -a 256 --check --quiet
 
-fetch "$KERNEL_NAME" "$KERNEL_SHA256" "$OUT/vmlinuz.download"
-fetch "$INITRD_NAME" "$INITRD_SHA256" "$OUT/initrd"
+zstd --decompress --stdout --quiet "$WORK/bundle.tar.zst" | bsdtar -xf - -C "$WORK" "$KERNEL_IN_BUNDLE"
 
-# On Apple Silicon, VZLinuxBootLoader needs an uncompressed arm64 kernel Image.
-# Ubuntu ships it gzip-compressed, which starts with the bytes 1f 8b.
-if [[ "$(head -c 2 "$OUT/vmlinuz.download" | xxd -p)" == "1f8b" ]]; then
-  gunzip --stdout "$OUT/vmlinuz.download" > "$OUT/vmlinuz"
-  rm "$OUT/vmlinuz.download"
-else
-  mv "$OUT/vmlinuz.download" "$OUT/vmlinuz"
-fi
+# VZLinuxBootLoader needs an uncompressed arm64 Image, which Kata's vmlinux already is.
+mv "$WORK/$KERNEL_IN_BUNDLE" "$OUT/vmlinuz"
 
 echo
-file "$OUT/vmlinuz" "$OUT/initrd"
+file "$OUT/vmlinuz"
