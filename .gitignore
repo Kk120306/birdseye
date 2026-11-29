@@ -1,0 +1,22 @@
+# TypeScript / Bun
+node_modules/
+dist/
+
+# Swift
+.build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+
+# Go
+supervisor/bin/
+
+# Guest images (large, built locally)
+images/out/
+
+# Secrets and local state
+.env
+.env.*
+*.credentials.json
+
+# macOS
+.DS_Store
