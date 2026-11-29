@@ -1,0 +1,14 @@
+{
+    // The supervisor only runs inside the Linux VM, so check Go code as Linux arm64, not macOS.
+    // Without this, gopls picks macOS versions of golang.org/x/sys/unix and reports false errors.
+    "gopls": {
+        "build.env": {
+            "GOOS": "linux",
+            "GOARCH": "arm64"
+        }
+    },
+    "go.toolsEnvVars": {
+        "GOOS": "linux",
+        "GOARCH": "arm64"
+    }
+}
