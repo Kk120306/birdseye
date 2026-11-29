@@ -9,7 +9,7 @@ virtualMachineConfiguration.memorySize = 2 * 1024 * 1024 * 1024
 let kernelURL = URL(fileURLWithPath: "../images/out/vmlinuz")
 let bootLoader = VZLinuxBootLoader(kernelURL: kernelURL)
 
-bootLoader.initialRamdiskURL = URL(fileURLWithPath: "../images/out/initrd")
+bootLoader.initialRamdiskURL = URL(fileURLWithPath: "../images/out/initrd-birdseye")
 bootLoader.commandLine = "console=hvc0"
 virtualMachineConfiguration.bootLoader = bootLoader
 
