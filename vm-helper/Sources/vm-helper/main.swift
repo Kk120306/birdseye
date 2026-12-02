@@ -20,6 +20,9 @@ serialPort.attachment = VZFileHandleSerialPortAttachment(
 )
 virtualMachineConfiguration.serialPorts = [serialPort]
 
+let socketConfiguration = VZVirtioSocketDeviceConfiguration()
+virtualMachineConfiguration.socketDevices = [socketConfiguration]
+
 do {
     try virtualMachineConfiguration.validate()
 } catch {
