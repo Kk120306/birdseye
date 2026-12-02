@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 
+	"github.com/mdlayher/vsock"
 	"golang.org/x/sys/unix"
 )
 
@@ -33,6 +34,15 @@ func main() {
 	} else {
 		os.Stdout.Write(data)
 	}
+
+	// Listen only after mounting /dev: vsock.Listen opens /dev/vsock to learn this VM's address.
+	listener, err := vsock.Listen(1024, nil)
+	if err != nil {
+		fmt.Println("vsock listen failed:", err)
+	} else {
+		fmt.Println("Listening on vsock port 1024")
+	}
+	_ = listener // Step 2.4 hands this to serve.
 
 	// Wait for signals forever. PID 1 must never return.
 	for {
