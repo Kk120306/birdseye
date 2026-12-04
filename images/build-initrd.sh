@@ -9,6 +9,8 @@ OUT="$ROOT/images/out"
 STAGING="$OUT/staging"
 mkdir -p "$STAGING"
 
+[ -f "$OUT/busybox" ] || { echo "Missing $OUT/busybox: run images/fetch-busybox.sh first" >&2; exit 1; }
+
 # GOOS/GOARCH: build for Linux on arm64, not for macOS.
 # CGO_ENABLED=0: fully static binary. The initrd has no shared libraries for it to load.
 echo "Building supervisor"
@@ -22,6 +24,8 @@ echo "Building supervisor"
 cat > "$STAGING/spec.mtree" <<EOF
 #mtree
 ./init type=file uid=0 gid=0 mode=0755 contents=$STAGING/init
+./bin type=dir uid=0 gid=0 mode=0755
+./bin/busybox type=file uid=0 gid=0 mode=0755 contents=$OUT/busybox
 ./dev type=dir uid=0 gid=0 mode=0755
 ./dev/console type=char uid=0 gid=0 mode=0600 device=native,5,1
 ./proc type=dir uid=0 gid=0 mode=0755
