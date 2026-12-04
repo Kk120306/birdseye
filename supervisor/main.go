@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 
 	"github.com/mdlayher/vsock"
@@ -35,6 +36,15 @@ func main() {
 		os.Stdout.Write(data)
 	}
 
+	// busybox is one program that acts as ls, sh, cat, and hundreds more.
+	// --install creates /bin/ls, /bin/sh, and the rest as shortcuts to it.
+	cmd := exec.Command("/bin/busybox", "--install", "-s", "/bin")
+	if err := cmd.Run(); err != nil {
+		fmt.Println("busybox install failed:", err)
+	}
+	// The kernel starts PID 1 with no PATH, so short names like "ls" can't be found without it.
+	os.Setenv("PATH", "/bin")
+
 	// Listen only after mounting /dev: vsock.Listen opens /dev/vsock to learn this VM's address.
 	listener, err := vsock.Listen(1024, nil)
 	if err != nil {
@@ -43,6 +53,13 @@ func main() {
 		fmt.Println("Listening on vsock port 1024")
 	}
 	_ = listener // Step 2.4 hands this to serve.
+
+	cmd = exec.Command("ls", "/bin")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Println("ls /bin failed:", err)
+	}
 
 	// Wait for signals forever. PID 1 must never return.
 	for {
