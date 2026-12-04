@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -51,8 +52,8 @@ func main() {
 		fmt.Println("vsock listen failed:", err)
 	} else {
 		fmt.Println("Listening on vsock port 1024")
+		go serve(listener)
 	}
-	_ = listener // Step 2.4 hands this to serve.
 
 	cmd = exec.Command("ls", "/bin")
 	cmd.Stdout = os.Stdout
@@ -66,4 +67,24 @@ func main() {
 		s := <-c
 		fmt.Println("Got signal:", s)
 	}
+}
+
+// serve answers every call on the listener, forever.
+func serve(listener net.Listener) {
+	for {
+		// Accept waits until someone calls.
+		conn, err := listener.Accept()
+		if err != nil {
+			fmt.Println("vsock accept failed:", err)
+			continue
+		}
+		// Each call gets its own goroutine, so a slow call never makes the next caller wait.
+		go handle(conn)
+	}
+}
+
+// handle talks to one caller, then hangs up.
+func handle(conn net.Conn) {
+	defer conn.Close()
+	fmt.Fprintln(conn, "hello")
 }
