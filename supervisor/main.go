@@ -1,4 +1,4 @@
-// 2b. Mount /proc, /sys, and /dev, then read /proc/meminfo to prove it worked.
+// The supervisor runs as PID 1 inside the VM: it sets up the system, then answers calls from the Mac.
 // Build and pack it into images/out/initrd-birdseye with images/build-initrd.sh.
 
 package main
@@ -38,7 +38,6 @@ func main() {
 	}
 
 	// busybox is one program that acts as ls, sh, cat, and hundreds more.
-	// --install creates /bin/ls, /bin/sh, and the rest as shortcuts to it.
 	cmd := exec.Command("/bin/busybox", "--install", "-s", "/bin")
 	if err := cmd.Run(); err != nil {
 		fmt.Println("busybox install failed:", err)
@@ -72,19 +71,12 @@ func main() {
 // serve answers every call on the listener, forever.
 func serve(listener net.Listener) {
 	for {
-		// Accept waits until someone calls.
 		conn, err := listener.Accept()
 		if err != nil {
 			fmt.Println("vsock accept failed:", err)
 			continue
 		}
-		// Each call gets its own goroutine, so a slow call never makes the next caller wait.
+
 		go handle(conn)
 	}
-}
-
-// handle talks to one caller, then hangs up.
-func handle(conn net.Conn) {
-	defer conn.Close()
-	fmt.Fprintln(conn, "hello")
 }
