@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Runs a command in the VM and prints its output, following protocol/exec.md.
+# vm-helper must be running. Usage: ./run-in-vm uname -a
+#
+# A stand-in for the daemon until it exists: it sends one exec request through vm-helper's
+# Unix socket, decodes the replies, and exits with the command's exit code.
+set -euo pipefail
+
+SOCKET="${BIRDSEYE_VM_SOCKET:-/tmp/vm-helper.sock}"
+
+[ $# -gt 0 ] || { echo "usage: $0 command [args...]" >&2; exit 2; }
+[ -S "$SOCKET" ] || { echo "run-in-vm: no socket at $SOCKET. Is vm-helper running?" >&2; exit 1; }
+
+# --args -- passes every argument through as a plain string, even ones starting with a dash.
+jq -cn '{type: "exec", argv: $ARGS.positional}' --args -- "$@" |
+  nc -U "$SOCKET" |
+  {
+    while IFS= read -r line; do
+      case "$(jq -r .type <<< "$line")" in
+        stdout) jq -r .data <<< "$line" | base64 -d ;;
+        stderr) jq -r .data <<< "$line" | base64 -d >&2 ;;
+        exit) exit "$(jq -r .code <<< "$line")" ;;
+        error) echo "run-in-vm: $(jq -r .message <<< "$line")" >&2; exit 1 ;;
+      esac
+    done
+    # Every exchange ends with an exit or error message, so reaching here means it was cut short.
+    # A leftover socket file from a stopped vm-helper also ends up here, since nc can't connect.
+    echo "run-in-vm: the connection closed before the command finished. Is vm-helper running?" >&2
+    exit 1
+  }
