@@ -4,20 +4,24 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"sync"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 )
 
-// Request is the one message the Mac sends, like {"type":"exec","argv":["ls","/"]}.
+// Request is any message the Mac sends: the first one that starts an exec or terminal session,
+// and, in a terminal session, the input and resize messages after it. Each type uses only some fields.
 type Request struct {
 	Type string   `json:"type"`
 	Argv []string `json:"argv"`
 	Rows int      `json:"rows"`
 	Cols int      `json:"cols"`
+	Data []byte   `json:"data"`
 }
 
 // Reply is every message the VM sends back: stdout, stderr, exit, or error.
@@ -64,7 +68,47 @@ func runTerminal(req Request, decoder *json.Decoder, encoder *json.Encoder) {
 	}
 	defer f.Close()
 
-	s.send(Reply{Type: "error", Message: "Terminal not supported yet"})
+	done := make(chan struct{})
+	go func() {
+		io.Copy(streamWriter{kind: "output", s: s}, f)
+		close(done)
+	}()
+
+	go func() {
+		for {
+			var msg Request // fresh each time, so no field is left over from the previous message
+			if err := decoder.Decode(&msg); err != nil {
+				// The Mac hung up, so do what closing a terminal window does: send the program SIGHUP.
+				// Closing f is not enough, because Go waits for the output goroutine's read of f to
+				// return before really closing it, and that read waits until the program prints again.
+				// pty.StartWithSize put the program in its own process group, numbered by its PID,
+				// so the minus sign signals the whole group, including anything it started.
+				unix.Kill(-cmd.Process.Pid, unix.SIGHUP)
+				return
+			}
+			switch msg.Type {
+			case "input":
+				if _, err := f.Write(msg.Data); err != nil {
+					return // the program is ending, so there is nothing left to type into
+				}
+			case "resize":
+				if msg.Rows <= 0 || msg.Cols <= 0 || msg.Rows > 65535 || msg.Cols > 65535 {
+					continue // ignore a bad size and keep the session going
+				}
+				pty.Setsize(f, &pty.Winsize{Rows: uint16(msg.Rows), Cols: uint16(msg.Cols)})
+			}
+		}
+	}()
+
+	cmd.Wait()
+	<-done
+
+	if cmd.ProcessState == nil {
+		s.send(Reply{Type: "error", Message: "lost track of the command"})
+		return
+	}
+	code := cmd.ProcessState.ExitCode()
+	s.send(Reply{Type: "exit", Code: &code})
 }
 
 // handle runs one command for one caller, then hangs up.
@@ -106,7 +150,7 @@ func (s *sender) send(r Reply) error {
 }
 
 type streamWriter struct {
-	kind string // "stdout" or "stderr"
+	kind string // "stdout" or "stderr" for exec, "output" for a terminal
 	s    *sender
 }
 
