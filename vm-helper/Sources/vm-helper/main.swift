@@ -60,6 +60,7 @@ Thread.detachNewThread {
 func dialVM(clientFD: Int32, attempt: Int) {
     let maxAttempts = 100
     let device = virtualMachine.socketDevices[0] as! VZVirtioSocketDevice
+    var openConnections: [Int32: VZVirtioSocketConnection] = [:]
     device.connect(
         toPort: 1024,
         completionHandler: { (result) in
@@ -72,15 +73,44 @@ func dialVM(clientFD: Int32, attempt: Int) {
                 } else {
                     NSLog("Gave up connecting to port 1024 after \(attempt) attempts: \(error)")
                     close(clientFD)
-                    
+
                 }
             case .success(let connection):
+                openConnections[clientFD] = connection
                 NSLog("Connected to port 1024 on attempt \(attempt)")
+
+                DispatchQueue.global().async {
+                    copyUntilEOF(from: clientFD, to: connection.fileDescriptor)
+                }
+
+                DispatchQueue.global().async {
+                    copyUntilEOF(from: connection.fileDescriptor , to: clientFD)
+                }
+
+
                 connection.close()
                 close(clientFD)
                 NSLog("Closed client: \(clientFD)")
             }
         })
+}
+
+func copyUntilEOF(from source: Int32, to destination: Int32) {
+    var buffer = [UInt8](repeating: 0, count: 65536)
+    while true {
+        let readBytes = read(source, &buffer, buffer.count)
+        if readBytes == 0 {
+            return
+        } else if readBytes == -1 {
+            NSLog("Error reading into the buffer")
+            return
+        }
+        let writeBytes = write(destination, &buffer, readBytes)
+        if writeBytes == -1 {
+            NSLog("Error writing from the buffer")
+            return
+        }
+    }
 }
 
 dispatchMain()
