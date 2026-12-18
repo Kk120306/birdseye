@@ -82,8 +82,9 @@ When the request was malformed or the program could not start, the final message
 
 ## When the Mac hangs up
 
-If the Mac closes the connection before the final message, the VM ends the session as if its terminal window were closed.
-The program receives a hangup signal and exits, so nothing is left running in the VM.
+If the Mac closes the connection, or stops sending, before the final message, the VM ends the session as if its terminal window were closed.
+The program and the commands it is running in the foreground receive a hangup signal, and most programs exit on it.
+As on a real terminal, background jobs the program started with `&` keep running.
 
 ## Example
 
