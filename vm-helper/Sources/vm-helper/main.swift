@@ -39,7 +39,12 @@ virtualMachine.start(completionHandler: { (result) in
     }
 })
 
+// Writing to a socket whose caller already hung up makes macOS send SIGPIPE, which kills
+// vm-helper (and the VM with it) by default. Ignore it, so write just returns -1 instead.
+signal(SIGPIPE, SIG_IGN)
+
 let socketFD = listenOnUnixSocket(path: "/tmp/vm-helper.sock")
+var openConnections: [Int32: VZVirtioSocketConnection] = [:]
 
 Thread.detachNewThread {
     while true {
@@ -60,7 +65,7 @@ Thread.detachNewThread {
 func dialVM(clientFD: Int32, attempt: Int) {
     let maxAttempts = 100
     let device = virtualMachine.socketDevices[0] as! VZVirtioSocketDevice
-    var openConnections: [Int32: VZVirtioSocketConnection] = [:]
+    
     device.connect(
         toPort: 1024,
         completionHandler: { (result) in
@@ -79,36 +84,45 @@ func dialVM(clientFD: Int32, attempt: Int) {
                 openConnections[clientFD] = connection
                 NSLog("Connected to port 1024 on attempt \(attempt)")
 
-                DispatchQueue.global().async {
+                let group = DispatchGroup()
+                DispatchQueue.global().async(group: group) {
                     copyUntilEOF(from: clientFD, to: connection.fileDescriptor)
                 }
-
-                DispatchQueue.global().async {
-                    copyUntilEOF(from: connection.fileDescriptor , to: clientFD)
+                DispatchQueue.global().async(group: group) {
+                    copyUntilEOF(from: connection.fileDescriptor, to: clientFD)
                 }
 
-
-                connection.close()
-                close(clientFD)
-                NSLog("Closed client: \(clientFD)")
+                group.notify(queue: .main) {
+                    close(clientFD)
+                    openConnections.removeValue(forKey: clientFD)?.close()
+                    NSLog("Closed client: \(clientFD)")
+                }
             }
         })
 }
 
 func copyUntilEOF(from source: Int32, to destination: Int32) {
+    defer { shutdown(destination, SHUT_WR) }
+
     var buffer = [UInt8](repeating: 0, count: 65536)
     while true {
         let readBytes = read(source, &buffer, buffer.count)
         if readBytes == 0 {
             return
         } else if readBytes == -1 {
-            NSLog("Error reading into the buffer")
+            NSLog("Error reading into the buffer: \(String(cString: strerror(errno)))")
             return
         }
-        let writeBytes = write(destination, &buffer, readBytes)
-        if writeBytes == -1 {
-            NSLog("Error writing from the buffer")
-            return
+        var written = 0
+        while written < readBytes {
+            let writeBytes = buffer.withUnsafeBytes {
+                write(destination, $0.baseAddress! + written, readBytes - written)
+            }
+            if writeBytes == -1 {
+                NSLog("Error writing from the buffer: \(String(cString: strerror(errno)))")
+                return
+            }
+            written += writeBytes
         }
     }
 }
