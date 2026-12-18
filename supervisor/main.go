@@ -28,6 +28,15 @@ func main() {
 	if err := unix.Mount("devtmpfs", "/dev", "devtmpfs", 0, ""); err != nil {
 		fmt.Println("mount /dev failed:", err)
 	}
+	// Terminal sessions need PTYs, and the kernel creates each one inside devpts at /dev/pts.
+	// The folder is made here, not in the initrd, because mounting devtmpfs on /dev hides the initrd's /dev.
+	// ptmxmode lets /dev/ptmx (which makes new PTYs) be opened, and mode sets each new PTY's permissions.
+	if err := os.MkdirAll("/dev/pts", 0755); err != nil {
+		fmt.Println("mkdir /dev/pts failed:", err)
+	}
+	if err := unix.Mount("devpts", "/dev/pts", "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "ptmxmode=0666,mode=0620"); err != nil {
+		fmt.Println("mount /dev/pts failed:", err)
+	}
 
 	// Prove /proc is mounted: the kernel generates this text live on every read.
 	data, err := os.ReadFile("/proc/meminfo")
