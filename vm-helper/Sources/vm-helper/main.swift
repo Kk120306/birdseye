@@ -1,15 +1,26 @@
 import Foundation
 import Virtualization
 
+// Usage: vm-helper --kernel <path> --initrd <path> --socket <path>
+// Whoever starts vm-helper (the daemon, or you while testing) chooses these, so several VMs
+// can run at once, each with its own socket.
+func argument(_ name: String) -> String {
+    let args = CommandLine.arguments
+    guard let index = args.firstIndex(of: name), index + 1 < args.count else {
+        fatalError("missing \(name)\nusage: vm-helper --kernel <path> --initrd <path> --socket <path>")
+    }
+    return args[index + 1]
+}
+
 let virtualMachineConfiguration = VZVirtualMachineConfiguration()
 
 virtualMachineConfiguration.cpuCount = 2
 virtualMachineConfiguration.memorySize = 2 * 1024 * 1024 * 1024
 
-let kernelURL = URL(fileURLWithPath: "../images/out/vmlinuz")
+let kernelURL = URL(fileURLWithPath: argument("--kernel"))
 let bootLoader = VZLinuxBootLoader(kernelURL: kernelURL)
 
-bootLoader.initialRamdiskURL = URL(fileURLWithPath: "../images/out/initrd-birdseye")
+bootLoader.initialRamdiskURL = URL(fileURLWithPath: argument("--initrd"))
 bootLoader.commandLine = "console=hvc0"
 virtualMachineConfiguration.bootLoader = bootLoader
 
@@ -43,7 +54,7 @@ virtualMachine.start(completionHandler: { (result) in
 // vm-helper (and the VM with it) by default. Ignore it, so write just returns -1 instead.
 signal(SIGPIPE, SIG_IGN)
 
-let socketFD = listenOnUnixSocket(path: "/tmp/vm-helper.sock")
+let socketFD = listenOnUnixSocket(path: argument("--socket"))
 var openConnections: [Int32: VZVirtioSocketConnection] = [:]
 
 Thread.detachNewThread {
