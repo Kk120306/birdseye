@@ -1,4 +1,5 @@
-// The supervisor runs as PID 1 inside the VM: it sets up the system, then answers calls from the Mac.
+// The first program the VM runs. As PID 1 it starts a second copy of itself as the supervisor,
+// which sets up the system and answers calls from the Mac, while PID 1 collects finished processes.
 // Build and pack it into images/out/initrd-birdseye with images/build-initrd.sh.
 
 package main
@@ -9,16 +10,56 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"time"
 
 	"github.com/mdlayher/vsock"
 	"golang.org/x/sys/unix"
 )
 
 func main() {
-	fmt.Println("Supervisor started")
-	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt)
+	if os.Getpid() == 1 {
+		runInit()
+	}
+	runSupervisor()
+}
 
+func runInit() {
+	setUpSystem()
+	supervisorPID := startSupervisor()
+	for {
+		var status unix.WaitStatus
+		// -1 means any child.
+		pid, err := unix.Wait4(-1, &status, 0, nil)
+		if err != nil {
+			fmt.Println("init: wait failed:", err)
+			time.Sleep(time.Second) 
+			continue
+		}
+		if pid == supervisorPID {
+			fmt.Printf("init: the supervisor ended (exit code %d, signal %v), restarting it\n", status.ExitStatus(), status.Signal())
+			time.Sleep(time.Second) 
+			supervisorPID = startSupervisor()
+		}
+	}
+}
+
+// startSupervisor starts this same program again. That copy isn't PID 1, so main sends it to runSupervisor.
+// It keeps trying until the copy starts, and returns the copy's PID.
+func startSupervisor() int {
+	for {
+		cmd := exec.Command("/init")
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			fmt.Println("init: starting the supervisor failed:", err)
+			time.Sleep(time.Second)
+			continue
+		}
+		return cmd.Process.Pid
+	}
+}
+
+func setUpSystem() {
 	if err := unix.Mount("proc", "/proc", "proc", 0, ""); err != nil {
 		fmt.Println("mount /proc failed:", err)
 	}
@@ -54,7 +95,20 @@ func main() {
 	// The kernel starts PID 1 with no PATH, so short names like "ls" can't be found without it.
 	os.Setenv("PATH", "/bin")
 
-	// Listen only after mounting /dev: vsock.Listen opens /dev/vsock to learn this VM's address.
+	cmd = exec.Command("ls", "/bin")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Println("ls /bin failed:", err)
+	}
+}
+
+func runSupervisor() {
+	fmt.Println("Supervisor started")
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, os.Interrupt)
+
+	// vsock.Listen opens /dev/vsock to learn this VM's address, so it needs setUpSystem's /dev mount.
 	listener, err := vsock.Listen(1024, nil)
 	if err != nil {
 		fmt.Println("vsock listen failed:", err)
@@ -63,14 +117,7 @@ func main() {
 		go serve(listener)
 	}
 
-	cmd = exec.Command("ls", "/bin")
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		fmt.Println("ls /bin failed:", err)
-	}
-
-	// Wait for signals forever. PID 1 must never return.
+	// Wait for signals forever. If the supervisor returned, PID 1 would have to restart it.
 	for {
 		s := <-c
 		fmt.Println("Got signal:", s)
