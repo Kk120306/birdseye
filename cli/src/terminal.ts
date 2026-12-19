@@ -43,3 +43,15 @@ const socket = await Bun.connect({
 const rows = process.stdout.rows || 24;
 const cols = process.stdout.columns || 80;
 socket.write(JSON.stringify({ type: "terminal", argv: ["sh"], rows, cols }) + "\n");
+
+if (process.stdin.isTTY) process.stdin.setRawMode(true);
+
+// Put the Mac terminal back to normal whenever this program ends, however it ends.
+process.on("exit", () => {
+  if (process.stdin.isTTY) process.stdin.setRawMode(false);
+});
+
+process.stdin.on("data", (keys: Buffer) => {
+  const data = keys.toString("base64");
+  socket.write(JSON.stringify({ type: "input", data }) + "\n");
+});
