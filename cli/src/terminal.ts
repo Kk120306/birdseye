@@ -51,6 +51,13 @@ process.on("exit", () => {
   if (process.stdin.isTTY) process.stdin.setRawMode(false);
 });
 
+// The window changed size: tell the VM, so programs there redraw to fit.
+process.on("SIGWINCH", () => {
+  const rows = process.stdout.rows;
+  const cols = process.stdout.columns;
+  socket.write(JSON.stringify({ type: "resize", rows, cols }) + "\n");
+});
+
 process.stdin.on("data", (keys: Buffer) => {
   const data = keys.toString("base64");
   socket.write(JSON.stringify({ type: "input", data }) + "\n");
