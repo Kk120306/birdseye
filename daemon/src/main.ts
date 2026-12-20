@@ -11,12 +11,18 @@ const VM_HELPER = path.join(ROOT, "vm-helper/.build/debug/vm-helper");
 const KERNEL = path.join(ROOT, "images/out/vmlinuz");
 const INITRD = path.join(ROOT, "images/out/initrd-birdseye");
 
-type Request = { type: "ping" } | { type: "list" } | { type: "create" };
+type Request =
+  | { type: "ping" }
+  | { type: "list" }
+  | { type: "create" }
+  | { type: "stop"; id: string };
 type Response =
   | { type: "pong" }
   | { type: "vms"; vms: { id: string; pid: number }[] }
   | { type: "error"; message: string }
-  | { type: "created"; id: string };
+  | { type: "created"; id: string }
+  | { type: "stopped"; id: string };
+
 type Client = { leftover: string };
 type VM = { id: string; socket: string; proc: Bun.Subprocess };
 
@@ -52,7 +58,8 @@ async function createVM(): Promise<VM> {
 
   for (let attempt = 0; attempt < 150; attempt++) {
     if (await vmAnswers(socket)) return vm;
-    if (proc.exitCode !== null || proc.signalCode !== null) throw new Error("vm-helper exited while the VM was booting");
+    if (proc.exitCode !== null || proc.signalCode !== null)
+      throw new Error("vm-helper exited while the VM was booting");
     await Bun.sleep(200);
   }
   proc.kill();
@@ -104,6 +111,16 @@ async function handleRequest(client: Bun.Socket<Client>, req: Request) {
         send(client, { type: "error", message: (err as Error).message });
       }
       break;
+    case "stop": {
+      const vm = vms.get(req.id);
+      if (!vm) {
+        send(client, { type: "error", message: "no VM with id " + req.id });
+        break;
+      }
+      stopVM(vm);
+      send(client, { type: "stopped", id: req.id });
+      break;
+    }
     default:
       send(client, {
         type: "error",
@@ -137,5 +154,19 @@ Bun.listen<Client>({
     },
   },
 });
+
+function stopVM(vm: VM) {
+  vms.delete(vm.id);
+  vm.proc.kill();
+  fs.rmSync(vm.socket, { force: true });
+}
+
+function stopAllVMs() {
+  for (const vm of vms.values()) stopVM(vm);
+  process.exit(0);
+}
+
+process.on("SIGINT", stopAllVMs);
+process.on("SIGTERM", stopAllVMs);
 
 console.log(`daemon listening on ${SOCKET}`);
