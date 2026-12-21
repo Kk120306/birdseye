@@ -15,16 +15,22 @@ type Request =
   | { type: "ping" }
   | { type: "list" }
   | { type: "create" }
-  | { type: "stop"; id: string };
+  | { type: "stop"; id: string }
+  | { type: "shell"; vm: string; rows: number; cols: number }
+  | { type: "input"; data: string }
+  | { type: "resize"; rows: number; cols: number };
 type Response =
   | { type: "pong" }
   | { type: "vms"; vms: { id: string; pid: number }[] }
   | { type: "error"; message: string }
   | { type: "created"; id: string }
-  | { type: "stopped"; id: string };
+  | { type: "stopped"; id: string }
+  | { type: "output"; data: string }
+  | { type: "exit"; code: number };
 
-type Client = { leftover: string };
-type VM = { id: string; socket: string; proc: Bun.Subprocess };
+type Client = { leftover: string; vm?: VM };
+type Shell = { conn: Bun.Socket; clients: Set<Bun.Socket<Client>> };
+type VM = { id: string; socket: string; proc: Bun.Subprocess; shell?: Shell };
 
 const vms = new Map<string, VM>();
 
@@ -92,6 +98,31 @@ function vmAnswers(socket: string): Promise<boolean> {
   });
 }
 
+async function openShell(vm: VM, rows: number, cols: number): Promise<Shell> {
+  const clients = new Set<Bun.Socket<Client>>();
+  let leftover = "";
+  const conn = await Bun.connect({
+    unix: vm.socket,
+    socket: {
+      data(_conn, chunk) {
+        leftover += chunk.toString();
+        let end: number;
+        while ((end = leftover.indexOf("\n")) !== -1) {
+          const line = leftover.slice(0, end);
+          leftover = leftover.slice(end + 1);
+          for (const client of clients) client.write(line + "\n");
+        }
+      },
+      close() {
+        vm.shell = undefined;
+        for (const client of clients) client.end();
+      },
+    },
+  });
+  conn.write(JSON.stringify({ type: "terminal", argv: ["sh"], rows, cols }) + "\n");
+  return { conn, clients };
+}
+
 async function handleRequest(client: Bun.Socket<Client>, req: Request) {
   switch (req.type) {
     case "ping":
@@ -119,6 +150,36 @@ async function handleRequest(client: Bun.Socket<Client>, req: Request) {
       }
       stopVM(vm);
       send(client, { type: "stopped", id: req.id });
+      break;
+    }
+    case "shell": {
+      const vm = vms.get(req.vm);
+      if (!vm) {
+        send(client, { type: "error", message: "no VM with id " + req.vm });
+        break;
+      }
+      if (vm.shell) {
+        send(client, { type: "error", message: "this VM already has a shell" });
+        break;
+      }
+      try {
+        vm.shell = await openShell(vm, req.rows, req.cols);
+      } catch {
+        send(client, { type: "error", message: "could not reach the VM" });
+        break;
+      }
+      vm.shell.clients.add(client);
+      client.data.vm = vm;
+      break;
+    }
+    case "input":
+    case "resize": {
+      const shell = client.data.vm?.shell;
+      if (!shell) {
+        send(client, { type: "error", message: "not attached to a shell" });
+        break;
+      }
+      shell.conn.write(JSON.stringify(req) + "\n");
       break;
     }
     default:
@@ -151,6 +212,9 @@ Bun.listen<Client>({
         }
         handleRequest(client, req);
       }
+    },
+    close(client) {
+      client.data.vm?.shell?.clients.delete(client);
     },
   },
 });
