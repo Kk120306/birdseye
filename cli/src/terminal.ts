@@ -1,4 +1,13 @@
-const SOCKET = process.env.BIRDSEYE_VM_SOCKET ?? "/tmp/vm-helper.sock";
+import os from "node:os";
+import path from "node:path";
+
+const SOCKET = path.join(os.homedir(), ".birdseye", "daemon.sock");
+
+const vm = process.argv[2];
+if (!vm) {
+  console.error("usage: bun cli/src/terminal.ts <vm-id>");
+  process.exit(1);
+}
 
 type VMMessage =
   | { type: "output"; data: string } 
@@ -34,7 +43,7 @@ const socket = await Bun.connect({
       }
     },
     close() {
-      console.error("terminal: the connection closed before the session finished. Is vm-helper running?");
+      console.error("terminal: the connection closed before the session finished. Is the daemon running?");
       process.exit(1);
     },
   },
@@ -42,7 +51,7 @@ const socket = await Bun.connect({
 
 const rows = process.stdout.rows || 24;
 const cols = process.stdout.columns || 80;
-socket.write(JSON.stringify({ type: "terminal", argv: ["sh"], rows, cols }) + "\n");
+socket.write(JSON.stringify({ type: "shell", vm, rows, cols }) + "\n");
 
 if (process.stdin.isTTY) process.stdin.setRawMode(true);
 
