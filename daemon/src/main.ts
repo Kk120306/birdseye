@@ -2,6 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+const MAX_HISTORY = 64 * 1024;
+const STALL_SECONDS = 10;
+
 const DIR = path.join(os.homedir(), ".birdseye");
 const SOCKET = path.join(DIR, "daemon.sock");
 const VMS_DIR = path.join(DIR, "vms");
@@ -17,6 +20,7 @@ type Request =
   | { type: "create" }
   | { type: "stop"; id: string }
   | { type: "shell"; vm: string; rows: number; cols: number }
+  | { type: "attach"; vm: string; rows: number; cols: number }
   | { type: "input"; data: string }
   | { type: "resize"; rows: number; cols: number };
 type Response =
@@ -29,7 +33,11 @@ type Response =
   | { type: "exit"; code: number };
 
 type Client = { leftover: string; vm?: VM };
-type Shell = { conn: Bun.Socket; clients: Set<Bun.Socket<Client>> };
+type Shell = {
+  conn: Bun.Socket;
+  clients: Set<Bun.Socket<Client>>;
+  history: string[];
+};
 type VM = { id: string; socket: string; proc: Bun.Subprocess; shell?: Shell };
 
 const vms = new Map<string, VM>();
@@ -39,8 +47,52 @@ fs.chmodSync(DIR, 0o700);
 
 fs.rmSync(SOCKET, { force: true });
 
+const outboxes = new WeakMap<Bun.Socket<any>, Uint8Array[]>();
+
+function write(socket: Bun.Socket<any>, data: string | Uint8Array) {
+  const bytes = typeof data === "string" ? Buffer.from(data) : data;
+  const outbox = outboxes.get(socket);
+  if (outbox) {
+    outbox.push(bytes);
+    return;
+  }
+  const sent = socket.write(bytes);
+  if (sent >= 0 && sent < bytes.length) {
+    const waiting = [bytes.subarray(sent)];
+    outboxes.set(socket, waiting);
+    setTimeout(() => {
+      if (outboxes.get(socket) !== waiting) return;
+      console.log(`a client read nothing for ${STALL_SECONDS} seconds, disconnecting it`);
+      socket.terminate();
+    }, STALL_SECONDS * 1000);
+  }
+}
+
+function flush(socket: Bun.Socket<any>) {
+  const outbox = outboxes.get(socket);
+  if (!outbox) return;
+  outboxes.delete(socket);
+  for (const chunk of outbox) write(socket, chunk);
+}
+
+function endAfterSending(socket: Bun.Socket<any>) {
+  const outbox = outboxes.get(socket);
+  outboxes.delete(socket);
+  if (outbox) socket.end(Buffer.concat(outbox));
+  else socket.end();
+}
+
+function anyClientBehind(clients: Set<Bun.Socket<Client>>) {
+  for (const client of clients) if (outboxes.has(client)) return true;
+  return false;
+}
+
+function resumeIfCaughtUp(shell: Shell | undefined) {
+  if (shell && !anyClientBehind(shell.clients)) shell.conn.resume();
+}
+
 function send(client: Bun.Socket<Client>, message: Response) {
-  client.write(JSON.stringify(message) + "\n");
+  write(client, JSON.stringify(message) + "\n");
 }
 
 async function createVM(): Promise<VM> {
@@ -100,27 +152,38 @@ function vmAnswers(socket: string): Promise<boolean> {
 
 async function openShell(vm: VM, rows: number, cols: number): Promise<Shell> {
   const clients = new Set<Bun.Socket<Client>>();
+  const history: string[] = [];
+  let historySize = 0;
+
   let leftover = "";
   const conn = await Bun.connect({
     unix: vm.socket,
     socket: {
-      data(_conn, chunk) {
+      data(socket, chunk) {
         leftover += chunk.toString();
         let end: number;
         while ((end = leftover.indexOf("\n")) !== -1) {
           const line = leftover.slice(0, end);
           leftover = leftover.slice(end + 1);
-          for (const client of clients) client.write(line + "\n");
+          history.push(line);
+          historySize += line.length;
+          while(historySize > MAX_HISTORY) historySize -= history.shift()!.length;
+          for (const client of clients) write(client, line + "\n");
         }
+        if (anyClientBehind(clients)) socket.pause();
       },
+      drain: flush,
       close() {
         vm.shell = undefined;
-        for (const client of clients) client.end();
+        for (const client of clients) endAfterSending(client);
       },
     },
   });
-  conn.write(JSON.stringify({ type: "terminal", argv: ["sh"], rows, cols }) + "\n");
-  return { conn, clients };
+  write(
+    conn,
+    JSON.stringify({ type: "terminal", argv: ["sh"], rows, cols }) + "\n"
+  );
+  return { conn, clients, history };
 }
 
 async function handleRequest(client: Bun.Socket<Client>, req: Request) {
@@ -172,6 +235,18 @@ async function handleRequest(client: Bun.Socket<Client>, req: Request) {
       client.data.vm = vm;
       break;
     }
+    case "attach": {
+      const vm = vms.get(req.vm);
+      if (!vm?.shell) {
+        send(client, { type: "error", message: "this VM has no shell to attach to" });
+        break;
+      }
+      write(client, vm.shell.history.map((line) => line + "\n").join(""));
+      vm.shell.clients.add(client);
+      client.data.vm = vm;
+      write(vm.shell.conn, JSON.stringify({ type: "resize", rows: req.rows, cols: req.cols }) + "\n");
+      break;
+    }
     case "input":
     case "resize": {
       const shell = client.data.vm?.shell;
@@ -179,7 +254,7 @@ async function handleRequest(client: Bun.Socket<Client>, req: Request) {
         send(client, { type: "error", message: "not attached to a shell" });
         break;
       }
-      shell.conn.write(JSON.stringify(req) + "\n");
+      write(shell.conn, JSON.stringify(req) + "\n");
       break;
     }
     default:
@@ -213,8 +288,13 @@ Bun.listen<Client>({
         handleRequest(client, req);
       }
     },
+    drain(client) {
+      flush(client);
+      resumeIfCaughtUp(client.data.vm?.shell);
+    },
     close(client) {
       client.data.vm?.shell?.clients.delete(client);
+      resumeIfCaughtUp(client.data.vm?.shell);
     },
   },
 });
