@@ -57,13 +57,16 @@ daemon: {"type":"vms","vms":[{"id":"a1b2c3d4","pid":45683}]}
 
 ### create
 
-Starts a new VM and answers once it is ready to run commands.
+Copies a project into a new workspace, starts a VM for it, and answers once the VM is ready to run commands.
 
 ```
-client: {"type":"create"}
+client: {"type":"create","project":"/Users/kai/code/myproject"}
 daemon: {"type":"created","id":"a1b2c3d4"}
 ```
 
+- `project` is the absolute path of a folder on the Mac.
+- The daemon clones it into `~/.birdseye/vms/<id>/workspace` with an APFS clone, which is instant and takes no extra disk space until files change.
+  The VM works on that copy, and the real project is never touched.
 - The answer can take a few seconds, because the VM boots first.
 - It is an error if vm-helper exits during boot, or if the VM does not answer within 30 seconds.
 
@@ -78,6 +81,8 @@ daemon: {"type":"stopped","id":"a1b2c3d4"}
 
 - It is an error if no VM has that id, including one that was already stopped.
 - Clients attached to its shell see their connection close.
+- The workspace is kept, so the work done in it is not lost.
+  It is also kept when the VM crashes or the daemon stops.
 
 ## Terminal sessions
 

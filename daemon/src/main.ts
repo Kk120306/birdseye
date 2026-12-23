@@ -17,7 +17,7 @@ const INITRD = path.join(ROOT, "images/out/initrd-birdseye");
 type Request =
   | { type: "ping" }
   | { type: "list" }
-  | { type: "create" }
+  | { type: "create"; project: string }
   | { type: "stop"; id: string }
   | { type: "shell"; vm: string; rows: number; cols: number }
   | { type: "attach"; vm: string; rows: number; cols: number }
@@ -38,7 +38,14 @@ type Shell = {
   clients: Set<Bun.Socket<Client>>;
   history: string[];
 };
-type VM = { id: string; socket: string; proc: Bun.Subprocess; shell?: Shell };
+type VM = {
+  id: string;
+  dir: string;
+  socket: string;
+  project: string;
+  proc: Bun.Subprocess;
+  shell?: Shell;
+};
 
 const vms = new Map<string, VM>();
 
@@ -62,7 +69,9 @@ function write(socket: Bun.Socket<any>, data: string | Uint8Array) {
     outboxes.set(socket, waiting);
     setTimeout(() => {
       if (outboxes.get(socket) !== waiting) return;
-      console.log(`a client read nothing for ${STALL_SECONDS} seconds, disconnecting it`);
+      console.log(
+        `a client read nothing for ${STALL_SECONDS} seconds, disconnecting it`
+      );
       socket.terminate();
     }, STALL_SECONDS * 1000);
   }
@@ -95,9 +104,25 @@ function send(client: Bun.Socket<Client>, message: Response) {
   write(client, JSON.stringify(message) + "\n");
 }
 
-async function createVM(): Promise<VM> {
+async function createVM(project: string): Promise<VM> {
+  const stat = fs.statSync(project, { throwIfNoEntry: false });
+  if (!path.isAbsolute(project) || !stat?.isDirectory())
+    throw new Error(`not a folder: ${project}`);
+
   const id = crypto.randomUUID().slice(0, 8);
-  const socket = path.join(VMS_DIR, id + ".sock");
+  const dir = path.join(VMS_DIR, id);
+  const socket = path.join(dir, "vm.sock");
+  const workspace = path.join(dir, "workspace");
+
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const cp = Bun.spawn(["cp", "-cR", project, workspace], {
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  if ((await cp.exited) !== 0) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw new Error("could not copy the project");
+  }
 
   const proc = Bun.spawn(
     [VM_HELPER, "--kernel", KERNEL, "--initrd", INITRD, "--socket", socket],
@@ -111,7 +136,7 @@ async function createVM(): Promise<VM> {
     }
   );
 
-  const vm = { id, socket, proc };
+  const vm = { id, dir, socket, project, proc };
   vms.set(id, vm);
 
   for (let attempt = 0; attempt < 150; attempt++) {
@@ -167,7 +192,8 @@ async function openShell(vm: VM, rows: number, cols: number): Promise<Shell> {
           leftover = leftover.slice(end + 1);
           history.push(line);
           historySize += line.length;
-          while(historySize > MAX_HISTORY) historySize -= history.shift()!.length;
+          while (historySize > MAX_HISTORY)
+            historySize -= history.shift()!.length;
           for (const client of clients) write(client, line + "\n");
         }
         if (anyClientBehind(clients)) socket.pause();
@@ -199,7 +225,7 @@ async function handleRequest(client: Bun.Socket<Client>, req: Request) {
       break;
     case "create":
       try {
-        const vm = await createVM();
+        const vm = await createVM(req.project);
         send(client, { type: "created", id: vm.id });
       } catch (err) {
         send(client, { type: "error", message: (err as Error).message });
@@ -238,13 +264,20 @@ async function handleRequest(client: Bun.Socket<Client>, req: Request) {
     case "attach": {
       const vm = vms.get(req.vm);
       if (!vm?.shell) {
-        send(client, { type: "error", message: "this VM has no shell to attach to" });
+        send(client, {
+          type: "error",
+          message: "this VM has no shell to attach to",
+        });
         break;
       }
       write(client, vm.shell.history.map((line) => line + "\n").join(""));
       vm.shell.clients.add(client);
       client.data.vm = vm;
-      write(vm.shell.conn, JSON.stringify({ type: "resize", rows: req.rows, cols: req.cols }) + "\n");
+      write(
+        vm.shell.conn,
+        JSON.stringify({ type: "resize", rows: req.rows, cols: req.cols }) +
+          "\n"
+      );
       break;
     }
     case "input":

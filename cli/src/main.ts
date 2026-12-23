@@ -13,7 +13,7 @@ const [command, id] = process.argv.slice(2);
 try {
   switch (command) {
     case "shell": {
-      const reply = await request({ type: "create" });
+      const reply = await request({ type: "create", project: process.cwd() });
       if (reply.type === "error") throw new Error(reply.message);
       if (reply.type !== "created")
         throw new Error("unexpected reply: " + reply.type);
