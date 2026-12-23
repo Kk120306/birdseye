@@ -19,16 +19,18 @@ type Request =
   | { type: "list" }
   | { type: "create"; project: string }
   | { type: "stop"; id: string }
+  | { type: "discard"; id: string }
   | { type: "shell"; vm: string; rows: number; cols: number }
   | { type: "attach"; vm: string; rows: number; cols: number }
   | { type: "input"; data: string }
   | { type: "resize"; rows: number; cols: number };
 type Response =
   | { type: "pong" }
-  | { type: "vms"; vms: { id: string; pid: number }[] }
+  | { type: "vms"; vms: { id: string; pid: number | null }[] }
   | { type: "error"; message: string }
   | { type: "created"; id: string }
   | { type: "stopped"; id: string }
+  | { type: "discarded"; id: string }
   | { type: "output"; data: string }
   | { type: "exit"; code: number };
 
@@ -217,12 +219,17 @@ async function handleRequest(client: Bun.Socket<Client>, req: Request) {
     case "ping":
       send(client, { type: "pong" });
       break;
-    case "list":
+    case "list": {
+      const ids = fs
+        .readdirSync(VMS_DIR, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
       send(client, {
         type: "vms",
-        vms: [...vms.values()].map((vm) => ({ id: vm.id, pid: vm.proc.pid })),
+        vms: ids.map((id) => ({ id, pid: vms.get(id)?.proc.pid ?? null })),
       });
       break;
+    }
     case "create":
       try {
         const vm = await createVM(req.project);
@@ -239,6 +246,19 @@ async function handleRequest(client: Bun.Socket<Client>, req: Request) {
       }
       stopVM(vm);
       send(client, { type: "stopped", id: req.id });
+      break;
+    }
+    case "discard": {
+      const valid = typeof req.id === "string" && /^[0-9a-f]{8}$/.test(req.id);
+      const dir = valid ? path.join(VMS_DIR, req.id) : "";
+      if (!valid || !fs.existsSync(dir)) {
+        send(client, { type: "error", message: "no workspace with id " + req.id });
+        break;
+      }
+      const vm = vms.get(req.id);
+      if (vm) stopVM(vm);
+      fs.rmSync(dir, { recursive: true, force: true });
+      send(client, { type: "discarded", id: req.id });
       break;
     }
     case "shell": {

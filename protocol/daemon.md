@@ -45,15 +45,15 @@ daemon: {"type":"pong"}
 
 ### list
 
-Lists the running VMs.
+Lists every VM that still has a workspace, running or stopped.
 
 ```
 client: {"type":"list"}
-daemon: {"type":"vms","vms":[{"id":"a1b2c3d4","pid":45683}]}
+daemon: {"type":"vms","vms":[{"id":"a1b2c3d4","pid":45683},{"id":"9f8e7d6c","pid":null}]}
 ```
 
 - `id` is the name used in every other request.
-- `pid` is the process id of the VM's vm-helper on the Mac.
+- `pid` is the process id of the VM's vm-helper on the Mac, or `null` when the VM is stopped.
 
 ### create
 
@@ -83,6 +83,18 @@ daemon: {"type":"stopped","id":"a1b2c3d4"}
 - Clients attached to its shell see their connection close.
 - The workspace is kept, so the work done in it is not lost.
   It is also kept when the VM crashes or the daemon stops.
+
+### discard
+
+Stops the VM if it is running, and deletes its workspace.
+
+```
+client: {"type":"discard","id":"a1b2c3d4"}
+daemon: {"type":"discarded","id":"a1b2c3d4"}
+```
+
+- Any work in the workspace that was not applied to the real project is lost.
+- It is an error if no workspace has that id.
 
 ## Terminal sessions
 

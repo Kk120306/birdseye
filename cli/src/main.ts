@@ -5,8 +5,9 @@ import { runTerminal } from "./terminal";
 const USAGE = `usage:
   birdseye shell          start a VM and open a shell in it
   birdseye attach <id>    reconnect to a VM's shell
-  birdseye ls             list running VMs
-  birdseye stop <id>      stop a VM`;
+  birdseye ls             list VMs, running and stopped
+  birdseye stop <id>      stop a VM, keeping its workspace
+  birdseye discard <id>   stop a VM and delete its workspace`;
 
 const [command, id] = process.argv.slice(2);
 
@@ -33,11 +34,14 @@ try {
       if (reply.type !== "vms")
         throw new Error("unexpected reply: " + reply.type);
       if (reply.vms.length === 0) {
-        console.log("no VMs running");
+        console.log("no VMs");
         break;
       }
-      console.log("ID".padEnd(10) + "PID");
-      for (const vm of reply.vms) console.log(vm.id.padEnd(10) + vm.pid);
+      console.log("ID".padEnd(10) + "STATE");
+      for (const vm of reply.vms) {
+        const state = vm.pid === null ? "stopped" : `running (pid ${vm.pid})`;
+        console.log(vm.id.padEnd(10) + state);
+      }
       break;
     }
     case "stop": {
@@ -46,6 +50,14 @@ try {
       const reply = await request({ type: "stop", id });
       if (reply.type === "error") throw new Error(reply.message);
       console.log(`stopped VM ${id}`);
+      break;
+    }
+    case "discard": {
+      if (!id)
+        throw new Error("discard needs a VM id. Run `birdseye ls` to see them.");
+      const reply = await request({ type: "discard", id });
+      if (reply.type === "error") throw new Error(reply.message);
+      console.log(`discarded VM ${id} and its workspace`);
       break;
     }
     default:

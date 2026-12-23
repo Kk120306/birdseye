@@ -5,9 +5,10 @@ export const SOCKET = path.join(os.homedir(), ".birdseye", "daemon.sock");
 
 export type Reply =
   | { type: "pong" }
-  | { type: "vms"; vms: { id: string; pid: number }[] }
+  | { type: "vms"; vms: { id: string; pid: number | null }[] }
   | { type: "created"; id: string }
   | { type: "stopped"; id: string }
+  | { type: "discarded"; id: string }
   | { type: "error"; message: string };
 
 export function request(message: object): Promise<Reply> {
