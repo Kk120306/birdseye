@@ -34,6 +34,7 @@ Sent exactly once, as the first message, to start the session:
 - `rows` and `cols` are the size of the Mac's terminal window in characters, as positive integers.
   The program needs them from the start, so its first screen fits the window.
 - The program runs with `TERM=xterm-256color`, which tells it what kind of terminal it is drawing on.
+- It starts in `/workspace`, like exec.
 
 Then any number of these, in any order, until the Mac receives the final message:
 

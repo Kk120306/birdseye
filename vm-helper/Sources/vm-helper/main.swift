@@ -1,13 +1,15 @@
 import Foundation
 import Virtualization
 
-// Usage: vm-helper --kernel <path> --initrd <path> --socket <path>
+// Usage: vm-helper --kernel <path> --initrd <path> --socket <path> --share <folder>
 // Whoever starts vm-helper (the daemon, or you while testing) chooses these, so several VMs
 // can run at once, each with its own socket.
 func argument(_ name: String) -> String {
     let args = CommandLine.arguments
     guard let index = args.firstIndex(of: name), index + 1 < args.count else {
-        fatalError("missing \(name)\nusage: vm-helper --kernel <path> --initrd <path> --socket <path>")
+        fatalError(
+            "missing \(name)\nusage: vm-helper --kernel <path> --initrd <path> --socket <path> --share <folder>"
+        )
     }
     return args[index + 1]
 }
@@ -33,6 +35,12 @@ virtualMachineConfiguration.serialPorts = [serialPort]
 
 let socketConfiguration = VZVirtioSocketDeviceConfiguration()
 virtualMachineConfiguration.socketDevices = [socketConfiguration]
+
+let sharedDirectory = VZSharedDirectory(
+    url: URL(fileURLWithPath: argument("--share")), readOnly: false)
+let fileSystem = VZVirtioFileSystemDeviceConfiguration(tag: "workspace")
+fileSystem.share = VZSingleDirectoryShare(directory: sharedDirectory)
+virtualMachineConfiguration.directorySharingDevices = [fileSystem]
 
 do {
     try virtualMachineConfiguration.validate()
@@ -76,7 +84,7 @@ Thread.detachNewThread {
 func dialVM(clientFD: Int32, attempt: Int) {
     let maxAttempts = 100
     let device = virtualMachine.socketDevices[0] as! VZVirtioSocketDevice
-    
+
     device.connect(
         toPort: 1024,
         completionHandler: { (result) in

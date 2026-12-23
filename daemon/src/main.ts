@@ -127,7 +127,7 @@ async function createVM(project: string): Promise<VM> {
   }
 
   const proc = Bun.spawn(
-    [VM_HELPER, "--kernel", KERNEL, "--initrd", INITRD, "--socket", socket],
+    [VM_HELPER, "--kernel", KERNEL, "--initrd", INITRD, "--socket", socket, "--share", workspace],
     {
       stdout: "ignore",
       stderr: "ignore",

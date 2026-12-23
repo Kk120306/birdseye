@@ -32,12 +32,12 @@ func runInit() {
 		pid, err := unix.Wait4(-1, &status, 0, nil)
 		if err != nil {
 			fmt.Println("init: wait failed:", err)
-			time.Sleep(time.Second) 
+			time.Sleep(time.Second)
 			continue
 		}
 		if pid == supervisorPID {
 			fmt.Printf("init: the supervisor ended (exit code %d, signal %v), restarting it\n", status.ExitStatus(), status.Signal())
-			time.Sleep(time.Second) 
+			time.Sleep(time.Second)
 			supervisorPID = startSupervisor()
 		}
 	}
@@ -77,6 +77,13 @@ func setUpSystem() {
 	}
 	if err := unix.Mount("devpts", "/dev/pts", "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "ptmxmode=0666,mode=0620"); err != nil {
 		fmt.Println("mount /dev/pts failed:", err)
+	}
+
+	if err := os.MkdirAll("/workspace", 0755); err != nil {
+		fmt.Println("mkdir /workspace failed:", err)
+	}
+	if err := unix.Mount("workspace", "/workspace", "virtiofs", unix.MS_NOSUID|unix.MS_NODEV, ""); err != nil {
+		fmt.Println("mount /workspace failed:", err)
 	}
 
 	// Prove /proc is mounted: the kernel generates this text live on every read.

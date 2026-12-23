@@ -35,6 +35,7 @@ type Reply struct {
 
 func runExec(req Request, encoder *json.Encoder) {
 	cmd := exec.Command(req.Argv[0], req.Argv[1:]...)
+	cmd.Dir = "/workspace"
 	s := &sender{encoder: encoder}
 	cmd.Stdout = streamWriter{kind: "stdout", s: s}
 	cmd.Stderr = streamWriter{kind: "stderr", s: s}
@@ -54,6 +55,7 @@ func runExec(req Request, encoder *json.Encoder) {
 
 func runTerminal(req Request, decoder *json.Decoder, encoder *json.Encoder) {
 	cmd := exec.Command(req.Argv[0], req.Argv[1:]...)
+	cmd.Dir = "/workspace"
 	s := &sender{encoder: encoder}
 	if req.Rows <= 0 || req.Cols <= 0 || req.Rows > 65535 || req.Cols > 65535 {
 		s.send(Reply{Type: "error", Message: "rows and cols must be between 1 and 65535"})

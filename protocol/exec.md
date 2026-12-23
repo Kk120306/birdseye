@@ -28,6 +28,7 @@ Sent exactly once, as the first message:
 - `argv[0]` is the program to run: a full path like `/bin/ls`, or a bare name like `ls`, which the supervisor finds in `/bin`.
 - The command runs directly, not through a shell, so `*`, `|`, and `>` reach it as plain text.
   To use shell features, run the shell yourself: `["sh","-c","ls | wc -l"]`.
+- The command starts in `/workspace`, the VM's view of the project copy on the Mac.
 
 The Mac sends nothing after the request.
 Input to the command (stdin) is not supported yet.
