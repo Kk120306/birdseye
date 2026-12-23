@@ -1,0 +1,137 @@
+# daemon: the API that clients use
+
+The CLI and the app talk only to the daemon.
+The daemon owns the VMs, and it is the only program that talks to vm-helper and the supervisor.
+
+## Where it travels
+
+The daemon listens on the Unix socket `~/.birdseye/daemon.sock`.
+`~/.birdseye` is readable only by its owner, so only that user can connect.
+
+## Framing
+
+Each message is one JSON object on one line, ending with `\n`.
+Every message has a `type` field that says which kind it is.
+
+A connection is used in one of two ways:
+
+- **One question, one answer.**
+  The client sends one request and reads one reply.
+  Used for `ping`, `list`, `create`, and `stop`.
+- **A terminal session.**
+  The client sends `shell` or `attach`, then stays connected and streams input and output until the session ends.
+
+## Errors
+
+Any request can be answered with an error instead of its normal reply:
+
+```json
+{"type":"error","message":"no VM with id a1b2c3d4"}
+```
+
+- `message` is for people to read, and its wording may change.
+- A line that is not JSON, or has an unknown `type`, is also answered with an error, and the connection stays open.
+
+## Requests with one answer
+
+### ping
+
+Checks that the daemon is running.
+
+```
+client: {"type":"ping"}
+daemon: {"type":"pong"}
+```
+
+### list
+
+Lists the running VMs.
+
+```
+client: {"type":"list"}
+daemon: {"type":"vms","vms":[{"id":"a1b2c3d4","pid":45683}]}
+```
+
+- `id` is the name used in every other request.
+- `pid` is the process id of the VM's vm-helper on the Mac.
+
+### create
+
+Starts a new VM and answers once it is ready to run commands.
+
+```
+client: {"type":"create"}
+daemon: {"type":"created","id":"a1b2c3d4"}
+```
+
+- The answer can take a few seconds, because the VM boots first.
+- It is an error if vm-helper exits during boot, or if the VM does not answer within 30 seconds.
+
+### stop
+
+Stops a VM and everything running in it.
+
+```
+client: {"type":"stop","id":"a1b2c3d4"}
+daemon: {"type":"stopped","id":"a1b2c3d4"}
+```
+
+- It is an error if no VM has that id, including one that was already stopped.
+- Clients attached to its shell see their connection close.
+
+## Terminal sessions
+
+Each VM has at most one shell.
+The shell belongs to the daemon, not to a client, so it keeps running when every client leaves.
+
+### Starting
+
+The first message on the connection is one of these:
+
+```json
+{"type":"shell","vm":"a1b2c3d4","rows":24,"cols":80}
+{"type":"attach","vm":"a1b2c3d4","rows":24,"cols":80}
+```
+
+- `shell` starts the VM's shell.
+  It is an error if the VM already has one.
+- `attach` joins the shell that is already running.
+  It is an error if the VM has no shell.
+- `rows` and `cols` are the size of the client's terminal window, as in [terminal](terminal.md).
+  On `attach`, the shell is resized to the newest client's window.
+
+### Client to daemon
+
+Then any number of these, with the same meaning as in [terminal](terminal.md):
+
+```json
+{"type":"input","data":"bHMN"}
+{"type":"resize","rows":40,"cols":120}
+```
+
+- It is an error to send them before `shell` or `attach` has succeeded.
+
+### Daemon to client
+
+```json
+{"type":"output","data":"JCA="}
+{"type":"exit","code":0}
+```
+
+- These are the supervisor's messages, forwarded unchanged.
+- After `attach`, the client first receives the shell's recent output, up to about 64 KB, so it can redraw what was on the screen.
+  Live output follows.
+- Every attached client receives the same output.
+- `exit` is the last message, after which the daemon closes the connection and the VM has no shell.
+
+### Leaving
+
+A client leaves by closing its connection.
+The shell keeps running, and any client can `attach` to it later.
+The CLI does this when you press Ctrl-], and that key is not sent to the shell.
+
+## Slow clients
+
+The daemon never drops output for a client that is reading slowly.
+While any attached client is behind, the daemon stops reading from the shell, so the program in the VM waits instead of output being lost.
+A client that reads nothing for 10 seconds is disconnected, so one stuck client cannot freeze the shell for everyone.
