@@ -1,0 +1,37 @@
+import os from "node:os";
+import path from "node:path";
+
+export const SOCKET = path.join(os.homedir(), ".birdseye", "daemon.sock");
+
+export type Reply =
+  | { type: "pong" }
+  | { type: "vms"; vms: { id: string; pid: number }[] }
+  | { type: "created"; id: string }
+  | { type: "stopped"; id: string }
+  | { type: "error"; message: string };
+
+export function request(message: object): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    let leftover = "";
+    let answered = false;
+    Bun.connect({
+      unix: SOCKET,
+      socket: {
+        open(socket) {
+          socket.write(JSON.stringify(message) + "\n");
+        },
+        data(socket, chunk) {
+          leftover += chunk.toString();
+          const end = leftover.indexOf("\n");
+          if (end === -1) return;
+          answered = true;
+          resolve(JSON.parse(leftover.slice(0, end)) as Reply);
+          socket.end();
+        },
+        close() {
+          if (!answered) reject(new Error("the daemon hung up without answering"));
+        },
+      },
+    }).catch(() => reject(new Error(`can't reach the daemon at ${SOCKET}. Is it running?`)));
+  });
+}
