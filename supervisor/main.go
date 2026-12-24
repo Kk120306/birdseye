@@ -102,6 +102,13 @@ func setUpSystem() {
 	// The kernel starts PID 1 with no PATH, so short names like "ls" can't be found without it.
 	os.Setenv("PATH", "/bin")
 
+	if err := bringUpLoopback(); err != nil {
+		fmt.Println("bringing up lo failed:", err)
+	}
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		os.Setenv(name, "http://127.0.0.1:3128")
+	}
+
 	cmd = exec.Command("ls", "/bin")
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -122,6 +129,7 @@ func runSupervisor() {
 	} else {
 		fmt.Println("Listening on vsock port 1024")
 		go serve(listener)
+		go relayProxy()
 		tellMacReady()
 	}
 
@@ -130,6 +138,23 @@ func runSupervisor() {
 		s := <-c
 		fmt.Println("Got signal:", s)
 	}
+}
+
+func bringUpLoopback() error {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	ifr, err := unix.NewIfreq("lo")
+	if err != nil {
+		return err
+	}
+	if err := unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, ifr); err != nil {
+		return err
+	}
+	ifr.SetUint16(ifr.Uint16() | unix.IFF_UP)
+	return unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
 }
 
 // tellMacReady connects to vm-helper's ready port and hangs up, following protocol/ready.md.
