@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { diffFolders, type FileDiff } from "./diff";
 
 const MAX_HISTORY = 64 * 1024;
 const STALL_SECONDS = 10;
@@ -21,6 +22,7 @@ type Request =
   | { type: "create"; project: string }
   | { type: "stop"; id: string }
   | { type: "discard"; id: string }
+  | { type: "diff"; id: string }
   | { type: "shell"; vm: string; rows: number; cols: number }
   | { type: "attach"; vm: string; rows: number; cols: number }
   | { type: "input"; data: string }
@@ -32,6 +34,7 @@ type Response =
   | { type: "created"; id: string }
   | { type: "stopped"; id: string }
   | { type: "discarded"; id: string }
+  | { type: "diff"; id: string; changes: FileDiff[] }
   | { type: "output"; data: string }
   | { type: "exit"; code: number };
 
@@ -118,6 +121,7 @@ async function createVM(project: string): Promise<VM> {
   const workspace = path.join(dir, "workspace");
 
   fs.mkdirSync(dir, { mode: 0o700 });
+  fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ project }) + "\n");
   const cp = Bun.spawn(["cp", "-cR", project, workspace], {
     stdout: "ignore",
     stderr: "ignore",
@@ -236,9 +240,8 @@ async function handleRequest(client: Bun.Socket<Client>, req: Request) {
       break;
     }
     case "discard": {
-      const valid = typeof req.id === "string" && /^[0-9a-f]{8}$/.test(req.id);
-      const dir = valid ? path.join(VMS_DIR, req.id) : "";
-      if (!valid || !fs.existsSync(dir)) {
+      const dir = workspaceDir(req.id);
+      if (!dir) {
         send(client, { type: "error", message: "no workspace with id " + req.id });
         break;
       }
@@ -246,6 +249,22 @@ async function handleRequest(client: Bun.Socket<Client>, req: Request) {
       if (vm) stopVM(vm);
       fs.rmSync(dir, { recursive: true, force: true });
       send(client, { type: "discarded", id: req.id });
+      break;
+    }
+    case "diff": {
+      const dir = workspaceDir(req.id);
+      if (!dir) {
+        send(client, { type: "error", message: "no workspace with id " + req.id });
+        break;
+      }
+      try {
+        const { project } = JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8"));
+        if (!fs.existsSync(project)) throw new Error(`the project folder is gone: ${project}`);
+        const changes = diffFolders(project, path.join(dir, "workspace"));
+        send(client, { type: "diff", id: req.id, changes });
+      } catch (err) {
+        send(client, { type: "error", message: (err as Error).message });
+      }
       break;
     }
     case "shell": {
@@ -338,6 +357,12 @@ Bun.listen<Client>({
     },
   },
 });
+
+function workspaceDir(id: unknown): string | null {
+  if (typeof id !== "string" || !/^[0-9a-f]{8}$/.test(id)) return null;
+  const dir = path.join(VMS_DIR, id);
+  return fs.existsSync(dir) ? dir : null;
+}
 
 function stopVM(vm: VM) {
   vms.delete(vm.id);

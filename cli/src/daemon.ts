@@ -3,12 +3,26 @@ import path from "node:path";
 
 export const SOCKET = path.join(os.homedir(), ".birdseye", "daemon.sock");
 
+export type Entry =
+  | { kind: "file"; size: number; executable: boolean }
+  | { kind: "link"; target: string };
+
+export type FileDiff = {
+  path: string;
+  change: "added" | "modified" | "deleted";
+  before?: Entry;
+  after?: Entry;
+  patch?: string;
+  skipped?: "binary" | "too large";
+};
+
 export type Reply =
   | { type: "pong" }
   | { type: "vms"; vms: { id: string; pid: number | null }[] }
   | { type: "created"; id: string }
   | { type: "stopped"; id: string }
   | { type: "discarded"; id: string }
+  | { type: "diff"; id: string; changes: FileDiff[] }
   | { type: "error"; message: string };
 
 export function request(message: object): Promise<Reply> {

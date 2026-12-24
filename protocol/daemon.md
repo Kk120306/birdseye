@@ -96,6 +96,35 @@ daemon: {"type":"discarded","id":"a1b2c3d4"}
 - Any work in the workspace that was not applied to the real project is lost.
 - It is an error if no workspace has that id.
 
+### diff
+
+Compares a workspace with the real project it was copied from, and lists every file that differs.
+
+```
+client: {"type":"diff","id":"a1b2c3d4"}
+daemon: {"type":"diff","id":"a1b2c3d4","changes":[
+  {"path":"README.md","change":"modified",
+   "before":{"kind":"file","size":12,"executable":false},
+   "after":{"kind":"file","size":17,"executable":false},
+   "patch":"--- a/README.md\n+++ b/README.md\n@@ -1,1 +1,1 @@\n-hello\n+hello world\n"},
+  {"path":"steal","change":"added","after":{"kind":"link","target":"/Users/kai/.ssh/id_ed25519"}}
+]}
+```
+
+- It works on stopped VMs too, because the workspace stays on the Mac.
+  The daemon remembers each workspace's project in `~/.birdseye/vms/<id>/meta.json`, outside what the VM can reach.
+- `changes` is sorted by `path`, which uses `/` between folder names.
+  `change` is `added`, `modified`, or `deleted`.
+- `before` and `after` describe the path in the real project and in the workspace, and one is missing when the path exists on one side only.
+  An entry is a `file` with its `size` and `executable` bit, or a `link` with its `target`.
+- `patch` holds the changed lines of a text file as a unified diff, like `git diff`.
+  It is missing for links, and `skipped` is `binary` or `too large` (over 1 MB) instead when the lines are not shown.
+- Everything in the workspace was written by the VM, so the daemon treats it as data:
+  - it never follows a link, and shows only the link's `target` as text
+  - it skips `.git`, and never runs `git` on the workspace, whose config and hooks could make git run programs on the Mac
+  - it skips anything that is not a file, link, or folder, such as a FIFO that would block a read forever
+- It is an error if no workspace has that id, or if the real project folder no longer exists.
+
 ## Terminal sessions
 
 Each VM has at most one shell.

@@ -108,7 +108,7 @@ test("4. searching every file in the VM does not find the secret", async () => {
 
 test("5. writing above /workspace does not create anything on the Mac", async () => {
   await run("echo hacked > /workspace/../evil.txt");
-  expect(fs.readdirSync(vmDir).sort()).toEqual(["vm.sock", "workspace"]);
+  expect(fs.readdirSync(vmDir).sort()).toEqual(["meta.json", "vm.sock", "workspace"]);
   expect(fs.readdirSync(outside).sort()).toEqual(["project", "secret.txt"]);
 });
 
@@ -120,4 +120,18 @@ test("6. guessing another share name fails", async () => {
 test("7. the VM has no network card", async () => {
   const r = await run("ls /sys/class/net");
   expect(r.stdout.trim()).toBe("lo");
+});
+
+test("8. diff shows a planted link as text, ignores .git and FIFOs, and never reads the secret", async () => {
+  const r = await run(
+    `ln -s ${secret} /workspace/steal && ` +
+      "mkdir -p /workspace/.git/hooks && echo evil > /workspace/.git/hooks/pre-commit && " +
+      "mkfifo /workspace/pipe"
+  );
+  expect(r.code).toBe(0);
+  const reply = await request({ type: "diff", id });
+  if (reply.type !== "diff") throw new Error("diff failed: " + JSON.stringify(reply));
+  expect(reply.changes.map((c) => c.path)).toEqual(["steal"]);
+  expect(reply.changes[0].after).toEqual({ kind: "link", target: secret });
+  expect(JSON.stringify(reply)).not.toContain(CANARY);
 });
