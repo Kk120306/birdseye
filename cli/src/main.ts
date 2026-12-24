@@ -8,6 +8,7 @@ const USAGE = `usage:
   birdseye ls             list VMs, running and stopped
   birdseye stop <id>      stop a VM, keeping its workspace
   birdseye diff <id>      show what changed in a VM's workspace
+  birdseye apply <id>     copy those changes into the real project
   birdseye discard <id>   stop a VM and delete its workspace`;
 
 const [command, id] = process.argv.slice(2);
@@ -62,6 +63,22 @@ try {
         throw new Error("unexpected reply: " + reply.type);
       if (reply.changes.length === 0) console.log("no changes");
       else console.log(reply.changes.map(formatChange).join("\n\n"));
+      break;
+    }
+    case "apply": {
+      if (!id)
+        throw new Error("apply needs a VM id. Run `birdseye ls` to see them.");
+      const reply = await request({ type: "apply", id });
+      if (reply.type === "error") throw new Error(reply.message);
+      if (reply.type === "refused") {
+        console.error("nothing was applied, because:");
+        for (const p of reply.problems) console.error(`  ${p.path}: ${p.reason}`);
+        process.exit(1);
+      }
+      if (reply.type !== "applied")
+        throw new Error("unexpected reply: " + reply.type);
+      if (reply.changes.length === 0) console.log("nothing to apply");
+      for (const c of reply.changes) console.log(`${c.change.padEnd(9)} ${c.path}`);
       break;
     }
     case "discard": {

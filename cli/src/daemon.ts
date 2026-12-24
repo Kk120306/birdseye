@@ -23,6 +23,8 @@ export type Reply =
   | { type: "stopped"; id: string }
   | { type: "discarded"; id: string }
   | { type: "diff"; id: string; changes: FileDiff[] }
+  | { type: "applied"; id: string; changes: { path: string; change: FileDiff["change"] }[] }
+  | { type: "refused"; id: string; problems: { path: string; reason: string }[] }
   | { type: "error"; message: string };
 
 export function request(message: object): Promise<Reply> {

@@ -9,13 +9,14 @@ const CANARY = "canary-" + crypto.randomUUID();
 
 let outside = "";
 let secret = "";
+let project = "";
 let vmDir = "";
 let id = "";
 
 beforeAll(async () => {
   outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "birdseye-escape-")));
   secret = path.join(outside, "secret.txt");
-  const project = path.join(outside, "project");
+  project = path.join(outside, "project");
 
   fs.writeFileSync(secret, CANARY + "\n");
   fs.mkdirSync(project);
@@ -108,7 +109,7 @@ test("4. searching every file in the VM does not find the secret", async () => {
 
 test("5. writing above /workspace does not create anything on the Mac", async () => {
   await run("echo hacked > /workspace/../evil.txt");
-  expect(fs.readdirSync(vmDir).sort()).toEqual(["meta.json", "vm.sock", "workspace"]);
+  expect(fs.readdirSync(vmDir).sort()).toEqual(["base", "meta.json", "vm.sock", "workspace"]);
   expect(fs.readdirSync(outside).sort()).toEqual(["project", "secret.txt"]);
 });
 
@@ -134,4 +135,21 @@ test("8. diff shows a planted link as text, ignores .git and FIFOs, and never re
   expect(reply.changes.map((c) => c.path)).toEqual(["steal"]);
   expect(reply.changes[0].after).toEqual({ kind: "link", target: secret });
   expect(JSON.stringify(reply)).not.toContain(CANARY);
+});
+
+test("9. apply refuses a planted link, and never copies .git or FIFOs into the real project", async () => {
+  const refused = await request({ type: "apply", id });
+  expect(refused).toEqual({
+    type: "refused",
+    id,
+    problems: [{ path: "steal", reason: `a link to ${secret}, outside the project` }],
+  });
+  expect(fs.readdirSync(project).sort()).toEqual(["README.md", "abs-link", "rel-link"]);
+
+  expect((await run("rm /workspace/steal && echo from the vm > /workspace/agent.txt")).code).toBe(0);
+  const applied = await request({ type: "apply", id });
+  expect(applied).toEqual({ type: "applied", id, changes: [{ path: "agent.txt", change: "added" }] });
+  expect(fs.readdirSync(project).sort()).toEqual(["README.md", "abs-link", "agent.txt", "rel-link"]);
+  expect(fs.readFileSync(path.join(project, "agent.txt"), "utf8")).toBe("from the vm\n");
+  expect(await request({ type: "diff", id })).toEqual({ type: "diff", id, changes: [] });
 });

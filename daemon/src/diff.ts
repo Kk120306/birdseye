@@ -78,7 +78,8 @@ function changesBetween(before: string, after: string): FileDiff[] {
   return changes.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
 }
 
-function same(a: Entry, b: Entry, fileA: string, fileB: string): boolean {
+export function same(a: Entry | undefined, b: Entry | undefined, fileA: string, fileB: string): boolean {
+  if (!a || !b) return a === b;
   if (a.kind === "link" || b.kind === "link")
     return a.kind === "link" && b.kind === "link" && a.target === b.target;
   return (
@@ -88,7 +89,7 @@ function same(a: Entry, b: Entry, fileA: string, fileB: string): boolean {
   );
 }
 
-function readFileSafely(file: string): Buffer {
+export function readFileSafely(file: string): Buffer {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   const fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   try {

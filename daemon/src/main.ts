@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { diffFolders, type FileDiff } from "./diff";
+import { applyChanges, type ApplyResult, type Problem } from "./apply";
+import { diffFolders, type Change, type FileDiff } from "./diff";
 
 const MAX_HISTORY = 64 * 1024;
 const STALL_SECONDS = 10;
@@ -23,6 +24,7 @@ type Request =
   | { type: "stop"; id: string }
   | { type: "discard"; id: string }
   | { type: "diff"; id: string }
+  | { type: "apply"; id: string }
   | { type: "shell"; vm: string; rows: number; cols: number }
   | { type: "attach"; vm: string; rows: number; cols: number }
   | { type: "input"; data: string }
@@ -35,6 +37,8 @@ type Response =
   | { type: "stopped"; id: string }
   | { type: "discarded"; id: string }
   | { type: "diff"; id: string; changes: FileDiff[] }
+  | { type: "applied"; id: string; changes: Change[] }
+  | { type: "refused"; id: string; problems: Problem[] }
   | { type: "output"; data: string }
   | { type: "exit"; code: number };
 
@@ -118,15 +122,12 @@ async function createVM(project: string): Promise<VM> {
   const id = crypto.randomUUID().slice(0, 8);
   const dir = path.join(VMS_DIR, id);
   const socket = path.join(dir, "vm.sock");
+  const base = path.join(dir, "base");
   const workspace = path.join(dir, "workspace");
 
   fs.mkdirSync(dir, { mode: 0o700 });
   fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ project }) + "\n");
-  const cp = Bun.spawn(["cp", "-cR", project, workspace], {
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  if ((await cp.exited) !== 0) {
+  if (!(await clone(project, base)) || !(await clone(base, workspace))) {
     fs.rmSync(dir, { recursive: true, force: true });
     throw new Error("could not copy the project");
   }
@@ -258,12 +259,33 @@ async function handleRequest(client: Bun.Socket<Client>, req: Request) {
         break;
       }
       try {
-        const { project } = JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8"));
-        if (!fs.existsSync(project)) throw new Error(`the project folder is gone: ${project}`);
-        const changes = diffFolders(project, path.join(dir, "workspace"));
+        readProject(dir);
+        const changes = diffFolders(path.join(dir, "base"), path.join(dir, "workspace"));
         send(client, { type: "diff", id: req.id, changes });
       } catch (err) {
         send(client, { type: "error", message: (err as Error).message });
+      }
+      break;
+    }
+    case "apply": {
+      const dir = workspaceDir(req.id);
+      if (!dir) {
+        send(client, { type: "error", message: "no workspace with id " + req.id });
+        break;
+      }
+      if (applying.has(dir)) {
+        send(client, { type: "error", message: "an apply is already running for " + req.id });
+        break;
+      }
+      applying.add(dir);
+      try {
+        const { applied, problems } = await applyWorkspace(dir);
+        if (problems.length > 0) send(client, { type: "refused", id: req.id, problems });
+        else send(client, { type: "applied", id: req.id, changes: applied });
+      } catch (err) {
+        send(client, { type: "error", message: (err as Error).message });
+      } finally {
+        applying.delete(dir);
       }
       break;
     }
@@ -357,6 +379,42 @@ Bun.listen<Client>({
     },
   },
 });
+
+async function clone(from: string, to: string): Promise<boolean> {
+  const cp = Bun.spawn(["cp", "-cR", from, to], { stdout: "ignore", stderr: "ignore" });
+  return (await cp.exited) === 0;
+}
+
+function readProject(dir: string): string {
+  if (!fs.existsSync(path.join(dir, "base")))
+    throw new Error("this workspace was made before apply existed. Discard it and start a new VM.");
+  const { project } = JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8"));
+  if (!fs.existsSync(project)) throw new Error(`the project folder is gone: ${project}`);
+  return project;
+}
+
+const applying = new Set<string>();
+
+async function applyWorkspace(dir: string): Promise<ApplyResult> {
+  const project = readProject(dir);
+  const base = path.join(dir, "base");
+  const snapshot = path.join(dir, "snapshot");
+  fs.rmSync(snapshot, { recursive: true, force: true });
+  if (!(await clone(path.join(dir, "workspace"), snapshot)))
+    throw new Error("could not take a snapshot of the workspace");
+  try {
+    const result = applyChanges(base, snapshot, project);
+    if (result.problems.length === 0) {
+      const old = path.join(dir, "base-old");
+      fs.renameSync(base, old);
+      fs.renameSync(snapshot, base);
+      fs.rmSync(old, { recursive: true, force: true });
+    }
+    return result;
+  } finally {
+    fs.rmSync(snapshot, { recursive: true, force: true });
+  }
+}
 
 function workspaceDir(id: unknown): string | null {
   if (typeof id !== "string" || !/^[0-9a-f]{8}$/.test(id)) return null;
