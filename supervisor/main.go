@@ -122,6 +122,7 @@ func runSupervisor() {
 	} else {
 		fmt.Println("Listening on vsock port 1024")
 		go serve(listener)
+		tellMacReady()
 	}
 
 	// Wait for signals forever. If the supervisor returned, PID 1 would have to restart it.
@@ -129,6 +130,16 @@ func runSupervisor() {
 		s := <-c
 		fmt.Println("Got signal:", s)
 	}
+}
+
+// tellMacReady connects to vm-helper's ready port and hangs up, following protocol/ready.md.
+func tellMacReady() {
+	conn, err := vsock.Dial(vsock.Host, 1025, nil)
+	if err != nil {
+		fmt.Println("telling the Mac we are ready failed:", err)
+		return
+	}
+	conn.Close()
 }
 
 // serve answers every call on the listener, forever.

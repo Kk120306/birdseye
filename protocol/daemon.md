@@ -68,7 +68,7 @@ daemon: {"type":"created","id":"a1b2c3d4"}
 - The daemon clones it into `~/.birdseye/vms/<id>/workspace` with an APFS clone, which is instant and takes no extra disk space until files change.
   The VM works on that copy, and the real project is never touched.
 - The answer can take a few seconds, because the VM boots first.
-- It is an error if vm-helper exits during boot, or if the VM does not answer within 30 seconds.
+- It is an error if vm-helper exits during boot, or if the VM does not report [ready](ready.md) within 30 seconds.
 
 ### stop
 

@@ -19,6 +19,7 @@ let virtualMachineConfiguration = VZVirtualMachineConfiguration()
 virtualMachineConfiguration.cpuCount = 2
 virtualMachineConfiguration.memorySize = 2 * 1024 * 1024 * 1024
 
+let socketFD = listenOnUnixSocket(path: argument("--socket"))
 let kernelURL = URL(fileURLWithPath: argument("--kernel"))
 let bootLoader = VZLinuxBootLoader(kernelURL: kernelURL)
 
@@ -29,7 +30,7 @@ virtualMachineConfiguration.bootLoader = bootLoader
 let serialPort = VZVirtioConsoleDeviceSerialPortConfiguration()
 serialPort.attachment = VZFileHandleSerialPortAttachment(
     fileHandleForReading: FileHandle.standardInput,
-    fileHandleForWriting: FileHandle.standardOutput
+    fileHandleForWriting: FileHandle.standardError
 )
 virtualMachineConfiguration.serialPorts = [serialPort]
 
@@ -49,6 +50,32 @@ do {
 }
 
 let virtualMachine = VZVirtualMachine(configuration: virtualMachineConfiguration)
+
+class ReadyListener: NSObject, VZVirtioSocketListenerDelegate {
+    var ready = false
+
+    func listener(
+        _ listener: VZVirtioSocketListener,
+        shouldAcceptNewConnection connection: VZVirtioSocketConnection,
+        from socketDevice: VZVirtioSocketDevice
+    ) -> Bool {
+        if !ready {
+            ready = true
+            startServingClients()
+            print("ready")
+            fflush(stdout)
+        }
+        DispatchQueue.main.async { connection.close() }
+        return true
+    }
+}
+
+let readyDelegate = ReadyListener()
+let readyListener = VZVirtioSocketListener()
+readyListener.delegate = readyDelegate
+(virtualMachine.socketDevices[0] as! VZVirtioSocketDevice).setSocketListener(
+    readyListener, forPort: 1025)
+
 virtualMachine.start(completionHandler: { (result) in
     switch result {
     case .failure(let error):
@@ -62,27 +89,27 @@ virtualMachine.start(completionHandler: { (result) in
 // vm-helper (and the VM with it) by default. Ignore it, so write just returns -1 instead.
 signal(SIGPIPE, SIG_IGN)
 
-let socketFD = listenOnUnixSocket(path: argument("--socket"))
 var openConnections: [Int32: VZVirtioSocketConnection] = [:]
 
-Thread.detachNewThread {
-    while true {
-        let clientFD = accept(socketFD, nil, nil)
-        if clientFD == -1 {
-            NSLog("Failed to accept client: \(String(cString: strerror(errno)))")
-            continue
-        }
+func startServingClients() {
+    Thread.detachNewThread {
+        while true {
+            let clientFD = accept(socketFD, nil, nil)
+            if clientFD == -1 {
+                NSLog("Failed to accept client: \(String(cString: strerror(errno)))")
+                continue
+            }
 
-        NSLog("Accepted client: \(clientFD)")
+            NSLog("Accepted client: \(clientFD)")
 
-        DispatchQueue.main.async {
-            dialVM(clientFD: clientFD, attempt: 1)
+            DispatchQueue.main.async {
+                dialVM(clientFD: clientFD)
+            }
         }
     }
 }
 
-func dialVM(clientFD: Int32, attempt: Int) {
-    let maxAttempts = 100
+func dialVM(clientFD: Int32) {
     let device = virtualMachine.socketDevices[0] as! VZVirtioSocketDevice
 
     device.connect(
@@ -90,18 +117,11 @@ func dialVM(clientFD: Int32, attempt: Int) {
         completionHandler: { (result) in
             switch result {
             case .failure(let error):
-                if attempt < maxAttempts {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                        dialVM(clientFD: clientFD, attempt: attempt + 1)
-                    }
-                } else {
-                    NSLog("Gave up connecting to port 1024 after \(attempt) attempts: \(error)")
-                    close(clientFD)
-
-                }
+                NSLog("Failed to connect to port 1024: \(error)")
+                close(clientFD)
             case .success(let connection):
                 openConnections[clientFD] = connection
-                NSLog("Connected to port 1024 on attempt \(attempt)")
+                NSLog("Connected to port 1024")
 
                 let group = DispatchGroup()
                 DispatchQueue.global().async(group: group) {

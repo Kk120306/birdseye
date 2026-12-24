@@ -4,6 +4,7 @@ import path from "node:path";
 
 const MAX_HISTORY = 64 * 1024;
 const STALL_SECONDS = 10;
+const BOOT_SECONDS = 30;
 
 const DIR = path.join(os.homedir(), ".birdseye");
 const SOCKET = path.join(DIR, "daemon.sock");
@@ -129,7 +130,7 @@ async function createVM(project: string): Promise<VM> {
   const proc = Bun.spawn(
     [VM_HELPER, "--kernel", KERNEL, "--initrd", INITRD, "--socket", socket, "--share", workspace],
     {
-      stdout: "ignore",
+      stdout: "pipe",
       stderr: "ignore",
       onExit() {
         vms.delete(id);
@@ -141,40 +142,26 @@ async function createVM(project: string): Promise<VM> {
   const vm = { id, dir, socket, project, proc };
   vms.set(id, vm);
 
-  for (let attempt = 0; attempt < 150; attempt++) {
-    if (await vmAnswers(socket)) return vm;
-    if (proc.exitCode !== null || proc.signalCode !== null)
-      throw new Error("vm-helper exited while the VM was booting");
-    await Bun.sleep(200);
-  }
+  const result = await Promise.race([
+    waitForReady(proc.stdout),
+    Bun.sleep(BOOT_SECONDS * 1000).then(() => "timeout" as const),
+  ]);
+  if (result === "ready") return vm;
   proc.kill();
-  throw new Error("the VM did not start in time");
+  throw new Error(
+    result === "exited"
+      ? "vm-helper exited while the VM was booting"
+      : "the VM did not start in time"
+  );
 }
 
-function vmAnswers(socket: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    let leftover = "";
-    Bun.connect({
-      unix: socket,
-      socket: {
-        open(conn) {
-          conn.write(JSON.stringify({ type: "exec", argv: ["true"] }) + "\n");
-        },
-        data(conn, chunk) {
-          leftover += chunk.toString();
-          let end: number;
-          while ((end = leftover.indexOf("\n")) !== -1) {
-            const msg = JSON.parse(leftover.slice(0, end));
-            leftover = leftover.slice(end + 1);
-            if (msg.type === "exit") resolve(msg.code === 0);
-          }
-        },
-        close() {
-          resolve(false);
-        },
-      },
-    }).catch(() => resolve(false));
-  });
+async function waitForReady(stdout: ReadableStream<Uint8Array>) {
+  let text = "";
+  for await (const chunk of stdout) {
+    text += new TextDecoder().decode(chunk);
+    if (/^ready$/m.test(text)) return "ready" as const;
+  }
+  return "exited" as const;
 }
 
 async function openShell(vm: VM, rows: number, cols: number): Promise<Shell> {
