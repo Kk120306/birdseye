@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { applyChanges, type ApplyResult, type Problem } from "./apply";
 import { diffFolders, type Change, type FileDiff } from "./diff";
+import { startProxy } from "./proxy";
 
 const MAX_HISTORY = 64 * 1024;
 const STALL_SECONDS = 10;
@@ -54,6 +55,7 @@ type VM = {
   socket: string;
   project: string;
   proc: Bun.Subprocess;
+  proxy: ReturnType<typeof startProxy>;
   shell?: Shell;
 };
 
@@ -132,19 +134,30 @@ async function createVM(project: string): Promise<VM> {
     throw new Error("could not copy the project");
   }
 
+  const proxySocket = path.join(dir, "proxy.sock");
+  const proxy = startProxy(proxySocket);
   const proc = Bun.spawn(
-    [VM_HELPER, "--kernel", KERNEL, "--initrd", INITRD, "--socket", socket, "--share", workspace],
+    [
+      VM_HELPER,
+      "--kernel", KERNEL,
+      "--initrd", INITRD,
+      "--socket", socket,
+      "--proxy-socket", proxySocket,
+      "--share", workspace,
+    ],
     {
       stdout: "pipe",
       stderr: "ignore",
       onExit() {
         vms.delete(id);
         fs.rmSync(socket, { force: true });
+        proxy.stop(true);
+        fs.rmSync(proxySocket, { force: true });
       },
     }
   );
 
-  const vm = { id, dir, socket, project, proc };
+  const vm = { id, dir, socket, project, proc, proxy };
   vms.set(id, vm);
 
   const result = await Promise.race([
@@ -426,6 +439,8 @@ function stopVM(vm: VM) {
   vms.delete(vm.id);
   vm.proc.kill();
   fs.rmSync(vm.socket, { force: true });
+  vm.proxy.stop(true);
+  fs.rmSync(path.join(vm.dir, "proxy.sock"), { force: true });
 }
 
 function stopAllVMs() {

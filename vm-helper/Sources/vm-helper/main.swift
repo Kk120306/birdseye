@@ -1,14 +1,14 @@
 import Foundation
 import Virtualization
 
-// Usage: vm-helper --kernel <path> --initrd <path> --socket <path> --share <folder>
+// Usage: vm-helper --kernel <path> --initrd <path> --socket <path> --proxy-socket <path> --share <folder>
 // Whoever starts vm-helper (the daemon, or you while testing) chooses these, so several VMs
 // can run at once, each with its own socket.
 func argument(_ name: String) -> String {
     let args = CommandLine.arguments
     guard let index = args.firstIndex(of: name), index + 1 < args.count else {
         fatalError(
-            "missing \(name)\nusage: vm-helper --kernel <path> --initrd <path> --socket <path> --share <folder>"
+            "missing \(name)\nusage: vm-helper --kernel <path> --initrd <path> --socket <path> --proxy-socket <path> --share <folder>"
         )
     }
     return args[index + 1]
@@ -20,6 +20,7 @@ virtualMachineConfiguration.cpuCount = 2
 virtualMachineConfiguration.memorySize = 2 * 1024 * 1024 * 1024
 
 let socketFD = listenOnUnixSocket(path: argument("--socket"))
+let proxySocketPath = argument("--proxy-socket")
 let kernelURL = URL(fileURLWithPath: argument("--kernel"))
 let bootLoader = VZLinuxBootLoader(kernelURL: kernelURL)
 
@@ -76,6 +77,33 @@ readyListener.delegate = readyDelegate
 (virtualMachine.socketDevices[0] as! VZVirtioSocketDevice).setSocketListener(
     readyListener, forPort: 1025)
 
+// The VM's proxy relay connects here, and each connection is passed on to the daemon's proxy socket.
+class ProxyListener: NSObject, VZVirtioSocketListenerDelegate {
+    func listener(
+        _ listener: VZVirtioSocketListener,
+        shouldAcceptNewConnection connection: VZVirtioSocketConnection,
+        from socketDevice: VZVirtioSocketDevice
+    ) -> Bool {
+        DispatchQueue.global().async {
+            let daemonFD = connectToUnixSocket(path: proxySocketPath)
+            DispatchQueue.main.async {
+                guard daemonFD != -1 else {
+                    connection.close()
+                    return
+                }
+                bridge(daemonFD, connection)
+            }
+        }
+        return true
+    }
+}
+
+let proxyDelegate = ProxyListener()
+let proxyListener = VZVirtioSocketListener()
+proxyListener.delegate = proxyDelegate
+(virtualMachine.socketDevices[0] as! VZVirtioSocketDevice).setSocketListener(
+    proxyListener, forPort: 1026)
+
 virtualMachine.start(completionHandler: { (result) in
     switch result {
     case .failure(let error):
@@ -120,24 +148,30 @@ func dialVM(clientFD: Int32) {
                 NSLog("Failed to connect to port 1024: \(error)")
                 close(clientFD)
             case .success(let connection):
-                openConnections[clientFD] = connection
                 NSLog("Connected to port 1024")
-
-                let group = DispatchGroup()
-                DispatchQueue.global().async(group: group) {
-                    copyUntilEOF(from: clientFD, to: connection.fileDescriptor)
-                }
-                DispatchQueue.global().async(group: group) {
-                    copyUntilEOF(from: connection.fileDescriptor, to: clientFD)
-                }
-
-                group.notify(queue: .main) {
-                    close(clientFD)
-                    openConnections.removeValue(forKey: clientFD)?.close()
-                    NSLog("Closed client: \(clientFD)")
-                }
+                bridge(clientFD, connection)
             }
         })
+}
+
+/// Copies bytes both ways between a Unix socket and a VM connection, then closes both.
+/// Call it on the main queue, which owns openConnections.
+func bridge(_ unixFD: Int32, _ connection: VZVirtioSocketConnection) {
+    openConnections[unixFD] = connection
+
+    let group = DispatchGroup()
+    DispatchQueue.global().async(group: group) {
+        copyUntilEOF(from: unixFD, to: connection.fileDescriptor)
+    }
+    DispatchQueue.global().async(group: group) {
+        copyUntilEOF(from: connection.fileDescriptor, to: unixFD)
+    }
+
+    group.notify(queue: .main) {
+        close(unixFD)
+        openConnections.removeValue(forKey: unixFD)?.close()
+        NSLog("Closed connection: \(unixFD)")
+    }
 }
 
 func copyUntilEOF(from source: Int32, to destination: Int32) {

@@ -109,7 +109,7 @@ test("4. searching every file in the VM does not find the secret", async () => {
 
 test("5. writing above /workspace does not create anything on the Mac", async () => {
   await run("echo hacked > /workspace/../evil.txt");
-  expect(fs.readdirSync(vmDir).sort()).toEqual(["base", "meta.json", "vm.sock", "workspace"]);
+  expect(fs.readdirSync(vmDir).sort()).toEqual(["base", "meta.json", "proxy.sock", "vm.sock", "workspace"]);
   expect(fs.readdirSync(outside).sort()).toEqual(["project", "secret.txt"]);
 });
 
